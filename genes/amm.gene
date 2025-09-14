@@ -1,0 +1,221 @@
+# AMM Gene - Automated Market Maker with constant product formula
+# Composes multiple genes for complex DeFi functionality
+
+gene AMM:
+  type: (tokenA: Token, tokenB: Token) -> LiquidityPool
+
+  imports:
+    - Transfer
+    - PriceOracle
+    - Slippage
+
+  spec:
+    description: "Constant product AMM with dynamic fees and slippage protection"
+    formula: "x * y = k"
+    properties:
+      - continuous_liquidity: true
+      - path_independent: true
+      - atomic_swaps: true
+
+  invariants:
+    constant_product:
+      reserveA * reserveB = k ± ε  # Allow small rounding
+
+    positive_reserves:
+      reserveA > 0 ∧ reserveB > 0
+
+    fair_pricing:
+      |spot_price - oracle_price| / oracle_price < max_deviation
+
+    no_value_leak:
+      ∀ swap. value_in >= value_out * (1 - fee)
+
+    bounded_slippage:
+      ∀ swap. actual_price / quoted_price ∈ [1 - max_slippage, 1]
+
+  code: |
+    λ(tokenA, tokenB).
+      Pool {
+        state: {
+          reserveA: 0,
+          reserveB: 0,
+          k: 0,
+          totalShares: 0,
+          fee: 0.003,  # 0.3%
+          oracle: PriceOracle(tokenA, tokenB)
+        },
+
+        addLiquidity: λ(amountA, amountB, state).
+          require(amountA > 0 ∧ amountB > 0)
+
+          let shares = if state.totalShares = 0 then
+            sqrt(amountA * amountB)
+          else
+            min(
+              amountA * state.totalShares / state.reserveA,
+              amountB * state.totalShares / state.reserveB
+            )
+
+          Transfer(msg.sender, pool, amountA, tokenA) >>
+          Transfer(msg.sender, pool, amountB, tokenB) >>
+
+          state {
+            reserveA: state.reserveA + amountA,
+            reserveB: state.reserveB + amountB,
+            k: (state.reserveA + amountA) * (state.reserveB + amountB),
+            totalShares: state.totalShares + shares,
+            shares[msg.sender]: state.shares[msg.sender] + shares
+          }
+
+        swap: λ(tokenIn, amountIn, minAmountOut, state).
+          require(tokenIn ∈ {tokenA, tokenB})
+          require(amountIn > 0)
+
+          let (reserveIn, reserveOut) =
+            if tokenIn = tokenA then
+              (state.reserveA, state.reserveB)
+            else
+              (state.reserveB, state.reserveA)
+
+          # Constant product formula with fee
+          let amountInWithFee = amountIn * (1000 - state.fee * 1000)
+          let amountOut =
+            (amountInWithFee * reserveOut) /
+            (reserveIn * 1000 + amountInWithFee)
+
+          # Slippage protection
+          require(amountOut >= minAmountOut, "Insufficient output")
+
+          # Price impact check
+          let priceImpact = (amountIn / reserveIn) * 100
+          require(priceImpact < 10, "Price impact too high")
+
+          # Oracle deviation check
+          let spotPrice = reserveOut / reserveIn
+          let oraclePrice = state.oracle.getPrice()
+          require(
+            abs(spotPrice - oraclePrice) / oraclePrice < 0.05,
+            "Price deviation too high"
+          )
+
+          # Execute swap
+          Transfer(msg.sender, pool, amountIn, tokenIn) >>
+          Transfer(pool, msg.sender, amountOut, tokenOut) >>
+
+          # Update reserves and k
+          if tokenIn = tokenA then
+            state {
+              reserveA: state.reserveA + amountIn,
+              reserveB: state.reserveB - amountOut,
+              k: (state.reserveA + amountIn) * (state.reserveB - amountOut)
+            }
+          else
+            state {
+              reserveA: state.reserveA - amountOut,
+              reserveB: state.reserveB + amountIn,
+              k: (state.reserveA - amountOut) * (state.reserveB + amountIn)
+            }
+
+        removeLiquidity: λ(shares, state).
+          require(shares > 0)
+          require(state.shares[msg.sender] >= shares)
+
+          let amountA = shares * state.reserveA / state.totalShares
+          let amountB = shares * state.reserveB / state.totalShares
+
+          Transfer(pool, msg.sender, amountA, tokenA) >>
+          Transfer(pool, msg.sender, amountB, tokenB) >>
+
+          state {
+            reserveA: state.reserveA - amountA,
+            reserveB: state.reserveB - amountB,
+            k: (state.reserveA - amountA) * (state.reserveB - amountB),
+            totalShares: state.totalShares - shares,
+            shares[msg.sender]: state.shares[msg.sender] - shares
+          }
+
+        # Dynamic fee adjustment based on volatility
+        adjustFee: λ(state).
+          let volatility = state.oracle.getVolatility()
+          let newFee =
+            if volatility < 0.01 then 0.001      # Low vol: 0.1%
+            else if volatility < 0.05 then 0.003  # Med vol: 0.3%
+            else 0.005                            # High vol: 0.5%
+
+          state { fee: newFee }
+      }
+
+  proof:
+    method: "Certora"
+    hash: "QmProofAMM..."
+    rules: |
+      rule constantProductMaintained {
+        env e;
+        uint256 kBefore = reserveA * reserveB;
+
+        // Any function call
+        method f; calldataarg args;
+        f(e, args);
+
+        uint256 kAfter = reserveA * reserveB;
+
+        // k should only increase (due to fees)
+        assert kAfter >= kBefore;
+      }
+
+      rule noValueExtraction {
+        env e;
+
+        uint256 poolValueBefore =
+          reserveA * oracle.getPrice(tokenA) +
+          reserveB * oracle.getPrice(tokenB);
+
+        swap(e, tokenA, amountIn, minOut);
+
+        uint256 poolValueAfter =
+          reserveA * oracle.getPrice(tokenA) +
+          reserveB * oracle.getPrice(tokenB);
+
+        // Pool value should increase by fee amount
+        assert poolValueAfter >= poolValueBefore;
+      }
+
+  tests:
+    - name: "simple_swap"
+      setup:
+        reserveA: 1000
+        reserveB: 1000
+        k: 1000000
+      action: "swap"
+      input:
+        tokenIn: "tokenA"
+        amountIn: 100
+      expected:
+        amountOut: ~90.65  # Accounting for 0.3% fee
+        reserveA: 1100
+        reserveB: ~909.35
+
+    - name: "add_liquidity_initial"
+      setup:
+        reserveA: 0
+        reserveB: 0
+      action: "addLiquidity"
+      input:
+        amountA: 1000
+        amountB: 1000
+      expected:
+        shares: 1000
+        k: 1000000
+
+  origin:
+    author: "did:soul:defi"
+    timestamp: "2024-01-03T00:00:00Z"
+    parents: ["QmTransfer...", "QmPriceOracle...", "QmSlippage..."]
+    license: "GPL-3.0"
+
+  metadata:
+    harmony_score: 0.87
+    gas_cost: 120000
+    total_value_locked: "$10M"
+    daily_volume: "$1M"
+    impermanent_loss_protection: true

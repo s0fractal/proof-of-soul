@@ -1,0 +1,128 @@
+# Escrow Gene - Time-locked conditional value transfer
+# Composes with Transfer gene for atomic operations
+
+gene Escrow:
+  type: (seller: Address, buyer: Address, amount: UInt256, duration: Time) -> Contract
+
+  imports:
+    - Transfer
+
+  spec:
+    description: "Holds funds in escrow with time-based release conditions"
+    properties:
+      - atomic: true
+      - time_locked: true
+      - three_party: true  # buyer, seller, arbiter
+
+  invariants:
+    escrow_balance:
+      balance[escrow] ∈ {0, amount}
+
+    single_outcome:
+      released ⊕ refunded ⊕ arbitrated ⊕ pending
+
+    time_constraint:
+      current_time < deadline → ¬auto_refund
+
+    no_double_spend:
+      ¬(released ∧ refunded)
+
+  code: |
+    λ(seller, buyer, amount, duration).
+      let escrow_address = derive_address(seller, buyer, nonce) in
+      let deadline = current_block.timestamp + duration in
+
+      Contract {
+        state: {
+          seller: seller,
+          buyer: buyer,
+          escrow: escrow_address,
+          amount: amount,
+          deadline: deadline,
+          status: Pending
+        },
+
+        deposit: λstate.
+          require(msg.sender = buyer, "Only buyer can deposit")
+          require(state.status = Pending, "Already deposited")
+          Transfer(buyer, escrow_address, amount) >>
+          state { status: Deposited }
+
+        release: λstate.
+          require(msg.sender = buyer, "Only buyer can release")
+          require(state.status = Deposited, "Not deposited")
+          require(current_time < deadline, "Past deadline")
+          Transfer(escrow_address, seller, amount) >>
+          state { status: Released }
+
+        refund: λstate.
+          require(state.status = Deposited, "Not deposited")
+          require(
+            msg.sender = seller ∨ current_time >= deadline,
+            "Cannot refund yet"
+          )
+          Transfer(escrow_address, buyer, amount) >>
+          state { status: Refunded }
+
+        arbitrate: λ(split, state).
+          require(msg.sender = arbiter, "Only arbiter")
+          require(state.status = Deposited, "Not deposited")
+          require(split.seller + split.buyer + split.fee = amount)
+
+          Transfer(escrow_address, seller, split.seller) >>
+          Transfer(escrow_address, buyer, split.buyer) >>
+          Transfer(escrow_address, arbiter, split.fee) >>
+          state { status: Arbitrated(split) }
+      }
+
+  proof:
+    method: "TLA+"
+    hash: "QmProofEscrow..."
+    spec: |
+      INVARIANT SingleOutcome ==
+        \/ status = "Pending"
+        \/ status = "Deposited"
+        \/ status = "Released"
+        \/ status = "Refunded"
+        \/ status = "Arbitrated"
+
+      INVARIANT NoDoublespend ==
+        ~(status = "Released" /\ status = "Refunded")
+
+      THEOREM SafeEscrow ==
+        Spec => [](SingleOutcome /\ NoDoublespend)
+
+  tests:
+    - name: "happy_path"
+      sequence:
+        - action: "deposit"
+          actor: "buyer"
+          result: "Deposited"
+        - action: "release"
+          actor: "buyer"
+          result: "Released"
+
+    - name: "timeout_refund"
+      sequence:
+        - action: "deposit"
+          actor: "buyer"
+          result: "Deposited"
+        - action: "wait"
+          duration: "deadline + 1"
+        - action: "refund"
+          actor: "anyone"
+          result: "Refunded"
+
+  origin:
+    author: "did:soul:contracts"
+    timestamp: "2024-01-02T00:00:00Z"
+    parents: ["QmTransfer..."]
+    license: "MIT"
+
+  metadata:
+    harmony_score: 0.89
+    gas_cost: 45000
+    usage_patterns:
+      - "peer_to_peer_trades"
+      - "service_agreements"
+      - "milestone_payments"

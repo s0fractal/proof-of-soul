@@ -1,0 +1,173 @@
+# Gene DSL - The Language of Digital DNA
+# Each gene is a verified λ-term with types and invariants
+
+# Core Gene Type
+type Gene = {
+  code: Lambda,          # The executable λ-term
+  spec: Specification,   # What it should do
+  inv: Invariants,       # What must always hold
+  proof: Proof,          # Why it's correct
+  origin: DAG            # Where it came from
+}
+
+# Basic Transfer Gene
+gene Transfer :
+  (from: Address, to: Address, amount: UInt256) -> State'
+where
+  # Specification
+  spec:
+    - Transfers `amount` from `from` to `to`
+    - Atomically updates both balances
+    - Preserves total supply
+
+  # Invariants (must hold before and after)
+  inv:
+    inv1: balance[from] >= amount ∧ amount > 0
+    inv2: sum(balance) = sum(balance')
+    inv3: from ≠ to
+    inv4: overflow_safe(balance[to] + amount)
+
+  # Implementation
+  code: λstate.
+    let bal_from = lookup state.balances from in
+    let bal_to = lookup state.balances to in
+    assert (bal_from >= amount) $
+    assert (from ≠ to) $
+    let new_from = bal_from - amount in
+    let new_to = bal_to + amount in
+    update (update state.balances from new_from) to new_to
+
+  # Formal Proof (Coq/Lean style)
+  proof:
+    theorem transfer_preserves_supply:
+      ∀ s from to amt.
+        valid_state(s) ∧ inv1 ∧ inv3 ∧ inv4 →
+        sum(Transfer(s, from, to, amt).balances) = sum(s.balances)
+
+    proof by induction on state...
+    Qed.
+
+  # Origin tracking (content-addressed)
+  origin:
+    author: did:soul:creator1
+    timestamp: 2024-01-01T00:00:00Z
+    parents: [QmBase...]
+    license: CC0
+
+# Escrow Gene (builds on Transfer)
+gene Escrow :
+  (seller: Address, buyer: Address, arbiter: Address, amount: UInt256) -> Contract
+where
+  spec:
+    - Holds funds until conditions met
+    - Three possible outcomes: release, refund, arbitrate
+    - Time-locked with expiry
+
+  inv:
+    inv1: balance[escrow] = 0 ∨ balance[escrow] = amount
+    inv2: released ⊕ refunded ⊕ arbitrated ⊕ pending
+    inv3: only_one_outcome
+
+  code: λstate.
+    compose [
+      Transfer(buyer, escrow_address, amount),
+      Wait(condition ∨ timeout),
+      Match condition:
+        | Released -> Transfer(escrow_address, seller, amount)
+        | Refunded -> Transfer(escrow_address, buyer, amount)
+        | Arbitrated(split) ->
+            Transfer(escrow_address, seller, split.seller) >>
+            Transfer(escrow_address, buyer, split.buyer) >>
+            Transfer(escrow_address, arbiter, split.fee)
+    ]
+
+  proof: extends Transfer.proof with escrow_invariants...
+
+  origin:
+    imports: [Transfer]
+    author: did:soul:creator2
+
+# Voting Gene (demonstrates composition)
+gene Vote :
+  (proposal: Hash, voter: Address, weight: UInt256) -> State'
+where
+  spec:
+    - Records weighted vote for proposal
+    - Prevents double voting
+    - Tallies results
+
+  inv:
+    inv1: ∀v. voted[v][proposal] → ¬can_vote_again[v][proposal]
+    inv2: tally[proposal] = Σ(votes[proposal])
+    inv3: weight > 0
+
+  code: λstate.
+    assert (¬voted[voter][proposal]) $
+    assert (weight > 0) $
+    let new_votes = insert state.votes proposal (voter, weight) in
+    let new_tally = state.tally[proposal] + weight in
+    update (update state.votes proposal new_votes)
+           tally proposal new_tally
+
+  proof: straightforward by construction...
+
+  origin:
+    author: did:soul:governance
+
+# Gene Composition Operator
+operator ⊗ : Gene × Gene -> Gene
+where
+  (g1 ⊗ g2).code = λs. g2.code(g1.code(s))
+  (g1 ⊗ g2).inv = g1.inv ∧ g2.inv
+  (g1 ⊗ g2).spec = compose_specs(g1.spec, g2.spec)
+  (g1 ⊗ g2).proof = compose_proofs(g1.proof, g2.proof)
+
+  # Composition must preserve invariants
+  theorem composition_sound:
+    ∀ g1 g2. valid(g1) ∧ valid(g2) ∧ compatible(g1, g2) →
+             valid(g1 ⊗ g2)
+
+# Mutation Operator (for evolution)
+operator mutate : Gene × Mutation -> Gene?
+where
+  mutate(g, m) =
+    let g' = apply_mutation(g.code, m) in
+    if can_prove(g'.inv) then
+      Some(g' with proof = new_proof)
+    else
+      None  # Mutation rejected if breaks invariants
+
+# Example: DEX gene composed from primitives
+gene DEX = Transfer ⊗ PriceOracle ⊗ LiquidityPool ⊗ Slippage
+where
+  # Inherits and combines all component invariants
+  # Adds DEX-specific invariants
+  inv:
+    constant_product: x * y = k
+    fair_price: |price - oracle| < ε
+
+# Gene Registry Interface
+interface Registry {
+  register: Gene -> Hash
+  lookup: Hash -> Gene?
+  verify: Hash -> Bool
+  challenge: Hash × Counterexample -> Slash?
+  evolve: Hash × Mutation -> Hash?
+}
+
+# Harmony Metric for Genes
+function Φ(g: Gene) -> Real
+  = w₁ * security(g)      # Proven invariants
+  + w₂ * compactness(g)   # Proof size/verification time
+  + w₃ * simplicity(g)    # Kolmogorov complexity
+  + w₄ * coherence(g)     # Graph spectral properties
+  - w₅ * regret(g)        # MEV/welfare loss
+
+# Meta: This DSL itself is a gene
+gene GeneDSL :
+  (syntax: AST) -> Gene?
+where
+  spec: Parses and validates gene definitions
+  code: <this entire DSL compiler>
+  proof: By construction and type theory
+  origin: The beginning

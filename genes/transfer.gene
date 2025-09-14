@@ -1,0 +1,84 @@
+# Transfer Gene - The fundamental value movement primitive
+# Content-addressed: QmTransfer...
+
+gene Transfer:
+  type: (from: Address, to: Address, amount: UInt256) -> State'
+
+  spec:
+    description: "Atomically transfers value between addresses"
+    properties:
+      - atomic: true
+      - reversible: false
+      - deterministic: true
+
+  invariants:
+    balance_sufficient:
+      ∀ s. s.balances[from] >= amount
+
+    no_self_transfer:
+      from ≠ to
+
+    supply_preserved:
+      ∑(s.balances) = ∑(s'.balances)
+
+    overflow_safe:
+      s.balances[to] + amount < 2^256
+
+  code: |
+    λ(from, to, amount, state).
+      require(state.balances[from] >= amount, "Insufficient balance")
+      require(from ≠ to, "Self transfer forbidden")
+      require(safeAdd(state.balances[to], amount), "Overflow detected")
+
+      let new_balances = state.balances
+        |> update(from, state.balances[from] - amount)
+        |> update(to, state.balances[to] + amount)
+
+      state { balances: new_balances }
+
+  proof:
+    method: "Coq"
+    hash: "QmProofTransfer..."
+    verifier: "v1.0.0"
+    theorem: |
+      Theorem transfer_preserves_supply:
+        ∀ (s : State) (from to : Address) (amt : UInt256),
+          valid_state s →
+          from ≠ to →
+          s.balances[from] >= amt →
+          let s' := Transfer from to amt s in
+          sum_balances s' = sum_balances s.
+      Proof.
+        intros. unfold Transfer. simpl.
+        rewrite sum_update_twice.
+        ring.
+      Qed.
+
+  tests:
+    - name: "successful_transfer"
+      input:
+        from: "0xAlice"
+        to: "0xBob"
+        amount: 100
+        state: { balances: { "0xAlice": 1000, "0xBob": 0 } }
+      expected: { balances: { "0xAlice": 900, "0xBob": 100 } }
+
+    - name: "insufficient_balance"
+      input:
+        from: "0xAlice"
+        to: "0xBob"
+        amount: 2000
+        state: { balances: { "0xAlice": 1000, "0xBob": 0 } }
+      expected_error: "Insufficient balance"
+
+  origin:
+    author: "did:soul:genesis"
+    timestamp: "2024-01-01T00:00:00Z"
+    license: "CC0"
+    parents: []
+
+  metadata:
+    harmony_score: 0.95
+    gas_cost: 21000
+    security_audit: "QmAudit..."
+    usage_count: 1000000

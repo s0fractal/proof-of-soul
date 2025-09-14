@@ -1,0 +1,222 @@
+# Intent DSL - The Language of Digital Will
+# Intents are first-class citizens that declare desired outcomes
+
+# Core Intent Type
+type Intent = {
+  constraints: Constraints,  # What must be satisfied
+  utility: Utility,          # What to optimize
+  deadline: Time,            # When it expires
+  author: DID,               # Who wants this
+  commitment: Hash           # Cryptographic commitment
+}
+
+# Witness proves intent was satisfied
+type Witness = {
+  execution: Transaction,    # What actually happened
+  proof: ZKProof,           # Proof constraints met
+  metrics: Metrics          # Utility measurements
+}
+
+# Basic Swap Intent
+intent Swap:
+  constraints:
+    give: Token(A, 100)      # I will give 100 of token A
+    receive: Token(B, ≥ 95)  # I want at least 95 of token B
+    slippage: ≤ 5%           # Maximum acceptable slippage
+    deadline: block + 100    # Valid for 100 blocks
+
+  utility:
+    minimize: gas_cost       # Minimize transaction cost
+    minimize: MEV_extracted  # Minimize value extraction
+    maximize: fairness       # Maximize fairness score
+
+  author: did:soul:trader1
+
+  # Canonical form for hashing
+  canonical: sort_fields(constraints) ++ hash(utility)
+
+# Lending Intent
+intent Lend:
+  constraints:
+    collateral: Token(ETH, amount)
+    borrow: Token(USDC, ≤ amount * 0.7)  # Max 70% LTV
+    interest_rate: ≤ 10% APY
+    duration: days(30)
+    liquidation_threshold: 80%
+
+  utility:
+    maximize: APY
+    minimize: liquidation_risk
+    prefer: established_protocols
+
+  author: did:soul:lender1
+
+# Governance Intent
+intent Propose:
+  constraints:
+    proposal_type: parameter_change
+    parameter: "fee_rate"
+    new_value: 0.003  # 30 basis points
+    quorum: ≥ 10000 votes
+    support: ≥ 60%
+
+  utility:
+    maximize: protocol_revenue
+    constraint: user_retention ≥ 90%
+
+  author: did:soul:governor1
+
+# Arbitrage Intent (complex)
+intent Arbitrage:
+  constraints:
+    paths: [
+      DEX_A -> DEX_B -> DEX_A,
+      CEX_1 -> DEX_C -> CEX_1
+    ]
+    profit: ≥ 0.1%
+    atomic: true  # Must be atomic execution
+    max_gas: 500000
+
+  utility:
+    maximize: profit - gas_cost
+    minimize: market_impact
+    constraint: no_wash_trading
+
+  author: did:soul:arb_bot
+
+# Social Intent (non-financial)
+intent Attest:
+  constraints:
+    claim: "did:soul:user2 completed task X"
+    evidence: IPFS("QmEvidence...")
+    stake: Token(REP, 10)  # Reputation at stake
+
+  utility:
+    maximize: truth_score
+    minimize: false_positive_rate
+
+  author: did:soul:attestor1
+
+# Intent Composition
+operator compose : Intent × Intent -> Intent
+where
+  (i1 ∘ i2).constraints = i1.constraints ∧ i2.constraints
+  (i1 ∘ i2).utility = weighted_sum(i1.utility, i2.utility)
+
+  # Composition must be satisfiable
+  require: satisfiable(i1.constraints ∧ i2.constraints)
+
+# Intent Matching
+function match(intent: Intent, execution: Transaction) -> Witness?
+  let constraints_met = verify_constraints(intent.constraints, execution)
+  let utility_score = measure_utility(intent.utility, execution)
+
+  if constraints_met then
+    Some(Witness {
+      execution: execution,
+      proof: generate_zk_proof(constraints_met),
+      metrics: utility_score
+    })
+  else
+    None
+
+# Solver Interface
+interface Solver {
+  # Find execution for intent
+  solve: Intent -> (Transaction, Witness)?
+
+  # Batch solving for efficiency
+  solve_batch: [Intent] -> [(Transaction, Witness)]
+
+  # Competition between solvers
+  compete: Intent -> Auction[Solution]
+}
+
+# Intent Pool (Mempool equivalent)
+interface IntentPool {
+  submit: Intent -> Hash
+  query: Constraints -> [Intent]
+  match_making: () -> [(Intent, Intent)]  # Find complementary intents
+  expiry: Time -> [Intent]  # Remove expired
+}
+
+# Privacy-Preserving Intents
+intent PrivateSwap:
+  # Constraints are committed, not revealed
+  commitment: hash(constraints)
+
+  # ZK proof that execution satisfies hidden constraints
+  reveal_witness: Witness {
+    proof: ZK.prove(
+      public: [execution, commitment],
+      private: [constraints],
+      statement: "execution satisfies constraints"
+    )
+  }
+
+# Meta-Intent: Intent about intents
+intent IntentMarket:
+  constraints:
+    create_market_for: Intent.type == Swap
+    min_liquidity: Token(USDC, 10000)
+    fee_model: continuous_batching
+
+  utility:
+    maximize: volume * fee_rate
+    minimize: failed_intents
+
+  # This intent creates infrastructure for other intents
+
+# Formal Properties
+
+# Safety: Intents cannot violate global invariants
+theorem intent_safety:
+  ∀ intent execution.
+    match(intent, execution) = Some(witness) →
+    preserves_invariants(execution)
+
+# Liveness: Valid intents eventually execute
+theorem intent_liveness:
+  ∀ intent.
+    valid(intent) ∧ economically_viable(intent) →
+    ∃ execution. eventually(match(intent, execution))
+
+# Fairness: Similar intents get similar treatment
+theorem intent_fairness:
+  ∀ i1 i2.
+    similar(i1.constraints, i2.constraints) →
+    |utility_achieved(i1) - utility_achieved(i2)| < ε
+
+# Intent Evolution
+operator evolve : Intent × Feedback -> Intent
+where
+  evolve(intent, feedback) =
+    adjust_constraints(intent.constraints, feedback.failures) ∧
+    optimize_utility(intent.utility, feedback.scores)
+
+# Example: Market Making Intent
+intent MarketMake:
+  constraints:
+    pairs: [(TokenA, TokenB), (TokenB, TokenC)]
+    spread: 0.1% - 0.3%  # Dynamic spread
+    inventory: balanced ± 10%
+    max_position: Token(*, 10000)
+
+  utility:
+    maximize: fee_revenue
+    minimize: impermanent_loss
+    target: sharpe_ratio > 2
+
+  # Adaptive behavior
+  adapt:
+    if volatility > threshold:
+      widen_spread()
+    if inventory_skewed:
+      adjust_prices()
+
+# Intent as Gene
+gene IntentProcessor:
+  spec: Process and match intents atomically
+  inv: No intent executed without valid witness
+  code: <intent matching engine>
+  proof: By construction and ZK verification
